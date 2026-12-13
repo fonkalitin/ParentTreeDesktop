@@ -11,7 +11,7 @@ A desktop family-tree editor for Windows x64. People, relationships, photos and 
 
 ## Run
 
-Get **ParentTree-1.2.0-win-x64.zip** from this repository's Releases tab, extract it into a writable folder and run **ParentTreeDesktop.exe**.
+Get **ParentTree-1.2.1-win-x64.zip** from this repository's Releases tab, extract it into a writable folder and run **ParentTreeDesktop.exe**.
 The bundled example contains eight fictional people across three generations.
 If Microsoft WebView2 is missing, install it using the separate **WebView2-Win10-x64.zip**, or the [official x64 standalone installer](https://go.microsoft.com/fwlink/?linkid=2124701).
 

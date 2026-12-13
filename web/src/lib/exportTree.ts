@@ -1,15 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 ParentTree contributors
-import { getNodesBounds, getViewportForBounds, type Node } from '@xyflow/react'
+import { getNodesBounds, type Node } from '@xyflow/react'
 import { toPng } from 'html-to-image'
 import { jsPDF } from 'jspdf'
 import type { CanvasFlowData } from '../layout/layoutTree'
 
 /** Light paper-friendly background for PNG/PDF export. */
 const EXPORT_BG = '#f7f8fa'
+/** Margin around the tree, in flow pixels (scaled with the content). */
 const PADDING = 48
+/** Longest side of the exported sheet, in flow pixels. */
 const MAX_SIDE = 8192
+/** Safety limits for the browser canvas (dimension and total pixels). */
+const MAX_CANVAS_SIDE = 16000
+const MAX_CANVAS_AREA = 120_000_000
 const EXPORT_CLASS = 'pt-export-light'
+const TRANSLATE_RE = /translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)/
+
+type Bounds = { x: number; y: number; width: number; height: number }
+
+/**
+ * Bounds of everything actually drawn on the canvas, in flow coordinates.
+ * React Flow keeps `measured` sizes only in its internal store, so the nodes come
+ * from the app store with width/height undefined; `getNodesBounds` would then
+ * return a box made of positions only and the export would crop the tree.
+ * Measuring the rendered `.react-flow__node` wrappers avoids that.
+ */
+function measureCanvasBounds(viewportEl: HTMLElement): Bounds | null {
+  const nodes = viewportEl.querySelectorAll<HTMLElement>('.react-flow__node')
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let found = 0
+
+  for (const el of nodes) {
+    const width = el.offsetWidth
+    const height = el.offsetHeight
+    if (width < 1 || height < 1) continue
+    const m = TRANSLATE_RE.exec(el.style.transform)
+    if (!m) continue
+    const x = Number.parseFloat(m[1])
+    const y = Number.parseFloat(m[2])
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    minX = Math.min(minX, x)
+    minY = Math.min(minY, y)
+    maxX = Math.max(maxX, x + width)
+    maxY = Math.max(maxY, y + height)
+    found += 1
+  }
+
+  if (!found) return null
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+}
 
 function safeName(title: string, ext: string) {
   const base = (title || 'дерево').replace(/[<>:"/\\|?*]+/g, '_').trim() || 'дерево'
@@ -62,17 +105,28 @@ export async function renderTreePng(
   const viewportEl = document.querySelector('.react-flow__viewport') as HTMLElement | null
   if (!viewportEl) throw new Error('Холст дерева не найден')
 
-  const bounds = getNodesBounds(nodes)
-  let width = Math.ceil(bounds.width + PADDING * 2)
-  let height = Math.ceil(bounds.height + PADDING * 2)
+  const bounds = measureCanvasBounds(viewportEl) ?? getNodesBounds(nodes)
+  if (bounds.width < 1 || bounds.height < 1) throw new Error('Не удалось определить размеры дерева')
 
-  // Keep export within canvas limits
-  const scale = Math.min(1, MAX_SIDE / Math.max(width, height, 1))
-  width = Math.max(1, Math.ceil(width * scale))
-  height = Math.max(1, Math.ceil(height * scale))
+  // Fit the whole tree on one sheet: scale the content (never up) and add a margin
+  // in output pixels so that nothing touches the edge.
+  const zoom = Math.min(1, MAX_SIDE / bounds.width, MAX_SIDE / bounds.height)
+  const width = Math.max(1, Math.round(bounds.width * zoom) + PADDING * 2)
+  const height = Math.max(1, Math.round(bounds.height * zoom) + PADDING * 2)
+  const x = PADDING - bounds.x * zoom
+  const y = PADDING - bounds.y * zoom
 
-  const viewport = getViewportForBounds(bounds, width, height, 0.1, 2, 0.12)
-  const pixelRatio = options?.pixelRatio ?? 2
+  // A3+ sheets can exceed the browser canvas limits at pixelRatio 2.
+  const requested = options?.pixelRatio ?? 2
+  const pixelRatio = Math.max(
+    1,
+    Math.min(
+      requested,
+      MAX_CANVAS_SIDE / width,
+      MAX_CANVAS_SIDE / height,
+      Math.sqrt(MAX_CANVAS_AREA / (width * height)),
+    ),
+  )
 
   const dataUrl = await withExportLightTheme(viewportEl, () =>
     toPng(viewportEl, {
@@ -84,7 +138,7 @@ export async function renderTreePng(
       style: {
         width: `${width}px`,
         height: `${height}px`,
-        transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`,
+        transform: `translate(${x}px, ${y}px) scale(${zoom})`,
         transformOrigin: '0 0',
       },
       filter: (node) => {
@@ -128,7 +182,7 @@ export async function exportTreePdf(
     format: [width, height],
     hotfixes: ['px_scaling'],
   })
-  pdf.addImage(dataUrl, 'PNG', 0, 0, width, height)
+  pdf.addImage(dataUrl, 'PNG', 0, 0, width, height, undefined, 'FAST')
   const filename = safeName(title, 'pdf')
   // Prefer a clean data URL — jsPDF's datauristring includes `;filename=generated.pdf`
   // which broke Electron's export saver.
